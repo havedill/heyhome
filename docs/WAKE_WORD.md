@@ -1,17 +1,12 @@
-# Wake word: “Hey Home”
+# Wake word: “hey jarvis”
 
 ## Current firmware
-`wake_word_process()` is an **energy placeholder** so audio/VA bring-up works before a real model exists. It is not production-accurate.
+The default PlatformIO build sets `HEY_HOME_MWW=1` and runs the microWakeWord v2 **“hey jarvis”** model on TFLite Micro (`src/voice/wake_word_mww.cpp`, `src/voice/hey_jarvis_model.h`).
 
-## Target
-[microWakeWord](https://github.com/kahrendt/microWakeWord) (TFLite Micro), trained on synthetic TTS for **“hey home”**.
+`src/voice/wake_word.cpp` is the energy detector used only when `HEY_HOME_MWW` is off. It is not the wake path in the default build.
 
-## Training outline
-1. Generate positive clips with Piper/Coqui/OpenAI TTS saying “hey home” (varied speakers/speeds/noise).
-2. Collect negatives: room noise, TV, other phrases.
-3. Train with microWakeWord’s published pipeline; export `.tflite`.
-4. Replace `src/voice/wake_word.cpp` invoke path with the model; keep AEC-cleaned 16 kHz mono input.
-5. Measure false accepts/hour (quiet, TV on, while speaking) and detection distance.
+## Model
+The firmware ships the Apache-2.0 `hey_jarvis` model from [esphome/micro-wake-word-models](https://github.com/esphome/micro-wake-word-models). Training a different phrase means replacing that model and the detector’s expected input.
 
 ## Barge-in
 While `VA_SPEAK`, mic stays open. Wake → cancel the Realtime session → listen. A transcript of `stop` / `nevermind` / `cancel` ends; else treat as a new question.

@@ -133,11 +133,13 @@
 struct news_feed_t {
   const char *name;
   const char *url;
+  const char *category;  // empty = keep every item
   bool enabled;
 };
 
 // RSS/Atom feeds from secrets.env: NEWS_FEED_1_URL .. NEWS_FEED_5_URL
-// and optional NEWS_FEED_n_NAME. No feeds → news page stays out of rotation.
+// and optional NEWS_FEED_n_NAME / NEWS_FEED_n_CATEGORY.
+// No feeds → news page stays out of rotation.
 inline const news_feed_t kDefaultFeeds[] = {
 #ifdef NEWS_FEED_1_URL
     {
@@ -146,7 +148,13 @@ inline const news_feed_t kDefaultFeeds[] = {
 #else
         "News 1",
 #endif
-        NEWS_FEED_1_URL, true},
+        NEWS_FEED_1_URL,
+#ifdef NEWS_FEED_1_CATEGORY
+        NEWS_FEED_1_CATEGORY,
+#else
+        "",
+#endif
+        true},
 #endif
 #ifdef NEWS_FEED_2_URL
     {
@@ -155,7 +163,13 @@ inline const news_feed_t kDefaultFeeds[] = {
 #else
         "News 2",
 #endif
-        NEWS_FEED_2_URL, true},
+        NEWS_FEED_2_URL,
+#ifdef NEWS_FEED_2_CATEGORY
+        NEWS_FEED_2_CATEGORY,
+#else
+        "",
+#endif
+        true},
 #endif
 #ifdef NEWS_FEED_3_URL
     {
@@ -164,7 +178,13 @@ inline const news_feed_t kDefaultFeeds[] = {
 #else
         "News 3",
 #endif
-        NEWS_FEED_3_URL, true},
+        NEWS_FEED_3_URL,
+#ifdef NEWS_FEED_3_CATEGORY
+        NEWS_FEED_3_CATEGORY,
+#else
+        "",
+#endif
+        true},
 #endif
 #ifdef NEWS_FEED_4_URL
     {
@@ -173,7 +193,13 @@ inline const news_feed_t kDefaultFeeds[] = {
 #else
         "News 4",
 #endif
-        NEWS_FEED_4_URL, true},
+        NEWS_FEED_4_URL,
+#ifdef NEWS_FEED_4_CATEGORY
+        NEWS_FEED_4_CATEGORY,
+#else
+        "",
+#endif
+        true},
 #endif
 #ifdef NEWS_FEED_5_URL
     {
@@ -182,11 +208,17 @@ inline const news_feed_t kDefaultFeeds[] = {
 #else
         "News 5",
 #endif
-        NEWS_FEED_5_URL, true},
+        NEWS_FEED_5_URL,
+#ifdef NEWS_FEED_5_CATEGORY
+        NEWS_FEED_5_CATEGORY,
+#else
+        "",
+#endif
+        true},
 #endif
 #if !defined(NEWS_FEED_1_URL) && !defined(NEWS_FEED_2_URL) && !defined(NEWS_FEED_3_URL) && \
     !defined(NEWS_FEED_4_URL) && !defined(NEWS_FEED_5_URL)
-    {"", "", false},
+    {"", "", "", false},
 #endif
 };
 inline constexpr int kDefaultFeedCount = 0

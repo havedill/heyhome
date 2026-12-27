@@ -137,6 +137,26 @@ static void extract_tag(const String &xml, const char *tag, String &out) {
   scrub_headline(out);
 }
 
+// RSS items can carry several <category> tags. Empty want keeps the item.
+static bool item_has_category(const String &chunk, const char *want) {
+  if (!want || !*want) return true;
+  int pos = 0;
+  while (true) {
+    int a = chunk.indexOf("<category", pos);
+    if (a < 0) return false;
+    a = chunk.indexOf('>', a);
+    if (a < 0) return false;
+    int b = chunk.indexOf("</category>", a);
+    if (b < 0) return false;
+    String cat = chunk.substring(a + 1, b);
+    cat.replace("<![CDATA[", "");
+    cat.replace("]]>", "");
+    cat.trim();
+    if (cat.equalsIgnoreCase(want)) return true;
+    pos = b + 11;
+  }
+}
+
 static int64_t days_from_civil(int y, int m, int d) {
   y -= m <= 2;
   int64_t era = (y >= 0 ? y : y - 399) / 400;
@@ -237,7 +257,9 @@ bool news_poll(home_state_t *s, uint32_t deadline) {
 
     int pos = 0;
     int items = 0;
-    while (items < HEY_HOME_NEWS_MAX_ITEMS) {
+    int kept = 0;
+    // Category filters skip most items, so keep scanning past the first few.
+    while (kept < HEY_HOME_NEWS_MAX_ITEMS && items < 40) {
       int item = xml.indexOf("<item", pos);
       if (item < 0) item = xml.indexOf("<entry", pos);
       if (item < 0) break;
@@ -245,32 +267,40 @@ bool news_poll(home_state_t *s, uint32_t deadline) {
       if (item_end < 0) item_end = xml.indexOf("</entry>", item);
       if (item_end < 0) break;
       String chunk = xml.substring(item, item_end);
+      pos = item_end + 1;
+      items++;
+      if (!item_has_category(chunk, kDefaultFeeds[f].category)) continue;
       String title, guid, link;
       extract_tag(chunk, "title", title);
-      // Google News titles end with " - Publisher"; drop for the LED ticker.
-      int dash = title.lastIndexOf(" - ");
-      if (dash > 24) title = title.substring(0, dash);
+      // Google News titles end with " - Publisher". A blank story arrives as
+      // "- Publisher" and must not reach the ticker.
+      if (!title.length() || title[0] == '-') {
+        title = "";
+      } else {
+        int dash = title.lastIndexOf(" - ");
+        if (dash > 24) title = title.substring(0, dash);
+      }
       extract_tag(chunk, "guid", guid);
       if (guid.isEmpty()) extract_tag(chunk, "id", guid);
       extract_tag(chunk, "link", link);
       if (guid.isEmpty()) guid = link.length() ? link : title;
-      pos = item_end + 1;
-      items++;
       String date;
       extract_tag(chunk, "pubDate", date);
       if (date.isEmpty()) extract_tag(chunk, "published", date);
       if (date.isEmpty()) extract_tag(chunk, "updated", date);
       time_t pub = parse_feed_date(date);
       if (pub <= 0 || now - pub > HEY_HOME_NEWS_MAX_AGE_S) continue;
-      if (!refreshed && title.length()) {
+      if (!title.length()) continue;
+      if (!refreshed) {
         s_latest_n = 0;
         s->news_unread = false;
         refreshed = true;
       }
-      if (title.length() && s_latest_n < (int)(sizeof(s_latest_titles) / sizeof(s_latest_titles[0]))) {
+      if (s_latest_n < (int)(sizeof(s_latest_titles) / sizeof(s_latest_titles[0]))) {
         strncpy(s_latest_titles[s_latest_n], title.c_str(), sizeof(s_latest_titles[0]) - 1);
         s_latest_feed[s_latest_n] = (uint8_t)f;
         s_latest_n++;
+        kept++;
       }
       if (!guid_seen(guid.c_str())) s->news_unread = true;
       if ((items & 3) == 0) delay(1);  // scrub/indexOf on big XML is CPU-heavy
