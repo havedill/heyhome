@@ -14,4 +14,4 @@
 5. Measure false accepts/hour (quiet, TV on, while speaking) and detection distance.
 
 ## Barge-in
-While `VA_SPEAK`, mic stays open. Wake → flush TTS + `openai_cancel()` → listen. Then STT match `stop` / `nevermind` / `cancel` ends; else treat as new question.
+While `VA_SPEAK`, mic stays open. Wake → cancel the Realtime session → listen. A transcript of `stop` / `nevermind` / `cancel` ends; else treat as a new question.

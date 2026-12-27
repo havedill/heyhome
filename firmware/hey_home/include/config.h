@@ -85,24 +85,13 @@
 #define HEY_HOME_STOCK_POLL_MIN 5
 #endif
 
-// Single-key OpenAI harness
+// Single-key OpenAI Realtime voice
 #ifndef HEY_HOME_OPENAI_HOST
 #define HEY_HOME_OPENAI_HOST "api.openai.com"
-#endif
-#ifndef HEY_HOME_CHAT_MODEL
-#define HEY_HOME_CHAT_MODEL "gpt-6-luna"
-#endif
-#ifndef HEY_HOME_STT_MODEL
-#define HEY_HOME_STT_MODEL "gpt-4o-transcribe"
-#endif
-#ifndef HEY_HOME_TTS_MODEL
-#define HEY_HOME_TTS_MODEL "gpt-4o-mini-tts"
 #endif
 #ifndef HEY_HOME_TTS_VOICE
 #define HEY_HOME_TTS_VOICE "coral"
 #endif
-
-// Realtime voice (HEY_HOME_REALTIME=1): one WebSocket replaces STT + chat + TTS.
 #ifndef HEY_HOME_REALTIME_MODEL
 #define HEY_HOME_REALTIME_MODEL "gpt-realtime-mini"
 #endif

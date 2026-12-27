@@ -10,11 +10,9 @@ build_dir.mkdir(parents=True, exist_ok=True)
 header_path = build_dir / "hey_home_secrets.h"
 
 mapping = {
-    "OPENAI_CHAT_MODEL": "HEY_HOME_CHAT_MODEL",
-    "OPENAI_STT_MODEL": "HEY_HOME_STT_MODEL",
-    "OPENAI_TTS_MODEL": "HEY_HOME_TTS_MODEL",
     "OPENAI_TTS_VOICE": "HEY_HOME_TTS_VOICE",
     "OPENAI_REALTIME_MODEL": "HEY_HOME_REALTIME_MODEL",
+    "OPENAI_REALTIME_TRANSCRIBE_MODEL": "HEY_HOME_RT_TRANSCRIBE_MODEL",
 }
 
 kv = {}

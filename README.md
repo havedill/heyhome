@@ -1,6 +1,6 @@
 # Hey Home
 
-ESP32-S3 voice + weather LED matrix. Wake phrase **“Hey Home”**. One **OpenAI** API key for STT → chat → TTS.
+ESP32-S3 voice + weather LED matrix. Wake phrase **“Hey Home”**. One **OpenAI** API key for Realtime voice.
 
 ## Hardware
 See [docs/WIRING.md](docs/WIRING.md), [docs/HARDWARE.md](docs/HARDWARE.md), and [docs/SHOPPING.md](docs/SHOPPING.md).
@@ -47,28 +47,19 @@ g++ -std=c++17 -DHEY_HOME_NATIVE=1 -I include \
 ```
 
 ## Cloud stack
-Default build (`HEY_HOME_REALTIME=1`): one Realtime WebSocket per wake (`gpt-realtime-mini`).
+One Realtime WebSocket per wake (`OPENAI_REALTIME_MODEL`, default `gpt-realtime-mini`).
+Input transcription is `OPENAI_REALTIME_TRANSCRIBE_MODEL` (default `gpt-4o-mini-transcribe`).
 Server VAD ends the turn, reply audio plays as it streams, and the mic stays open
 `HEY_HOME_FOLLOWUP_MS` (8 s) after each reply for a follow-up without the wake word.
 Web search runs server-side via Parallel's keyless MCP (`https://mcp.parallel.ai/mcp`).
 Local intents still run first: a reply is requested on turn end but only played once
-the transcript is known not to be a local command. If the socket can't connect, the
-session falls back to the legacy chain below.
+the transcript is known not to be a local command.
 
 ```bash
-python3 scripts/spike_realtime.py --n 5 --spec   # laptop: legacy vs realtime latency
+python3 scripts/spike_realtime.py --n 5 --spec   # laptop: Realtime latency
 ```
 
-Laptop numbers, end of speech to first reply audio (Dec 2026): legacy 4.5 s plain / 6.3 s
-web search; realtime 1.1 s plain / 2.4 s web search.
-
-Legacy chain (remove `-D HEY_HOME_REALTIME=1`, or automatic fallback):
-
-| Stage | OpenAI API |
-|-------|------------|
-| STT | `/v1/audio/transcriptions` (`gpt-4o-transcribe`) |
-| LLM | `/v1/responses` (`gpt-6-luna`) with hosted `web_search` (weather detail too; panel stays Rainbow + Open-Meteo sun/AQI) |
-| TTS | `/v1/audio/speech` (`gpt-4o-mini-tts`) |
+Laptop numbers, end of speech to first reply audio (Dec 2026): realtime 1.1 s plain / 2.4 s web search.
 
 Local intents (no LLM): volume, timers/alarms, DND/night, news brief trigger, time/weather/indoor queries, stop/nevermind.
 

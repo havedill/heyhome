@@ -12,7 +12,6 @@
 
 #include <Arduino.h>
 #include <ctype.h>
-#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -22,8 +21,7 @@ static int16_t *s_utt = nullptr;
 static volatile bool s_busy = false;
 static QueueHandle_t s_wake_q = nullptr;
 
-// Whole-sentence TTS buffer (PSRAM). Playing only after the download finishes
-// means network jitter can never starve the speaker mid-word.
+// Reply PCM from the Realtime socket (PSRAM).
 static constexpr int kTtsRate = 24000;
 static constexpr size_t kTtsMaxSamples = (size_t)kTtsRate * 30;  // 30 s hard cap
 static int16_t *s_tts = nullptr;
@@ -36,58 +34,8 @@ static int16_t *s_ring = nullptr;
 static size_t s_ring_w = 0;  // total samples ever written
 static size_t s_preroll = 0;
 
-static void tts_pcm_cb(const int16_t *samples, size_t count, void *) {
-  size_t room = kTtsMaxSamples - s_tts_n;
-  if (count > room) count = room;
-  memcpy(s_tts + s_tts_n, samples, count * sizeof(int16_t));
-  s_tts_n += count;
-}
-
-static void speak_text(home_state_t *s, const char *text) {
-  if (!text || !*text) return;
-  // Stay THINK while TTS downloads — SPEAK only when the amp actually plays.
-  home_state_set_va(VA_THINK);
-  audio_earcon_speak();
-  s_tts_n = 0;
-  bool ok = openai_tts_pcm16(text, tts_pcm_cb, nullptr);
-  HH_LOG("voice", "tts buffered %u samples (%ums) ok=%d", (unsigned)s_tts_n,
-         (unsigned)(s_tts_n / (kTtsRate / 1000)), (int)ok);
-  if (ok && s_tts_n) {
-    home_state_set_va(VA_SPEAK);
-    audio_play_stream(s_tts, s_tts_n, kTtsRate);
-  }
-  audio_play_stream_end();
-  home_state_set_va(VA_IDLE);
-  (void)s;
-}
-
-// Collect the whole reply first. The chat TLS connection must be CLOSED before
-// the TTS request opens its own: two live sessions need ~80 KB of internal heap
-// and TTS died with "SSL - Memory allocation failed". One TTS request for the
-// whole reply also removes the gap (and extra 1.3 s round trip) between sentences.
-struct ChatAcc {
-  char buf[1024];
-  size_t n;
-};
-
-static void chat_token_cb(const char *token, void *user) {
-  ChatAcc *acc = (ChatAcc *)user;
-  for (const char *p = token; *p; ++p)
-    if (acc->n + 1 < sizeof(acc->buf)) acc->buf[acc->n++] = *p;
-}
-
-static void chat_and_speak(home_state_t *s, const char *sys_prompt, const char *user_text) {
-  ChatAcc acc{};
-  bool ok = openai_chat_stream(sys_prompt, user_text, chat_token_cb, &acc);  // returns closed
-  acc.buf[acc.n] = 0;
-  HH_LOG("voice", "reply (%u chars, ok=%d): \"%s\"", (unsigned)acc.n, (int)ok, acc.buf);
-  if (acc.n) speak_text(s, acc.buf);
-  else speak_text(s, "Sorry, I couldn't get an answer right now.");
-}
-
-// Home context goes in the SYSTEM prompt; the user's exact words stay the user
-// message. The model sees real time, weather, forecast and indoor readings and
-// uses them only when the question calls for it.
+// Home context goes in the session instructions. The model sees real time,
+// weather, forecast and indoor readings and uses them only when asked.
 static void build_system_prompt(const home_state_t *s, char *out, size_t out_sz) {
   static const char *kCond[] = {"unknown", "clear", "cloudy", "rain", "snow", "storms", "fog"};
   static const char *kDay[] = {"today", "tomorrow", "in 2 days", "in 3 days", "in 4 days"};
@@ -155,45 +103,6 @@ static void build_system_prompt(const home_state_t *s, char *out, size_t out_sz)
              s->rh_in);
 }
 
-static void handle_utterance(home_state_t *s, const char *text) {
-  intent_t intent = intent_parse(text);
-  char reply[256];
-  char sys_prompt[1536];
-  build_system_prompt(s, sys_prompt, sizeof(sys_prompt));
-  // Questions (time, weather, indoor) go to the model verbatim with context.
-  // Only commands that must be exact (volume, timers, alarms, DND...) stay local.
-  if (intent.handled && (intent.kind == INTENT_LOCAL_QUERY_WEATHER ||
-                         intent.kind == INTENT_LOCAL_QUERY_INDOOR ||
-                         intent.kind == INTENT_LOCAL_QUERY_TIME)) {
-    HH_LOG("voice", "question -> LLM with home context (verbatim)");
-    intent.handled = false;
-  }
-  if (intent.handled) {
-    if (intent.kind == INTENT_NEWS_BRIEF) {
-      char prompt[2048];
-      if (!news_build_brief_prompt(prompt, sizeof(prompt))) {
-        speak_text(s, "I don't have headlines right now.");
-        return;
-      }
-      home_state_set_va(VA_THINK);
-      audio_earcon_think();
-      chat_and_speak(s, HEY_HOME_SYSTEM_PROMPT, prompt);
-      news_mark_seen_after_brief(s);
-      home_state_set_va(VA_IDLE);
-      return;
-    }
-    if (intent_apply(s, &intent, reply, sizeof(reply))) {
-      if (reply[0]) speak_text(s, reply);
-      return;
-    }
-  }
-
-  home_state_set_va(VA_THINK);
-  audio_earcon_think();
-  chat_and_speak(s, sys_prompt, text);
-  home_state_set_va(VA_IDLE);
-}
-
 static constexpr const char *kSorry = "Sorry, I didn't catch that. Could you say it again?";
 
 // Empty, tiny, or mostly non-ASCII = noise or a mis-detected language: ask again.
@@ -225,94 +134,8 @@ static bool transcript_is_wake(const char *text) {
   return !strcmp(w, "jarvis") || !strcmp(w, "heyjarvis") || !strcmp(w, "hey");
 }
 
-static void run_listen_session(home_state_t *s, bool earcon) {
-  if (!s || !s_utt) return;
-  if (!earcon || (s->dnd && s->va == VA_IDLE)) {
-    // skip ready blip in DND (or when a realtime attempt already played it)
-  } else {
-    audio_earcon_listen();
-  }
-  home_state_set_va(VA_LISTEN);
-  audio_mic_start();
-
-  size_t got = s_preroll;  // pre-roll already copied into s_utt by on_wake
-  int silence_ms = 0;
-  int voiced = s_preroll ? 400 : 0;  // the wake trigger itself proved speech
-  float peak_rms = 0;
-  const char *why = "max length";
-  uint32_t t_listen = millis();
-  while (got < kMaxUtterance) {
-    size_t n = audio_mic_read(s_utt + got, 512);
-    if (!n) {
-      delay(5);
-      if (millis() - t_listen > 10000) {
-        why = "mic read timeout (no samples)";
-        break;
-      }
-      continue;
-    }
-    // DC-remove per block (INMP441 offset), same as the wake detector.
-    double sum = 0;
-    for (size_t i = 0; i < n; ++i) sum += s_utt[got + i];
-    float mean = (float)(sum / n);
-    double acc = 0;
-    for (size_t i = 0; i < n; ++i) {
-      float v = ((float)s_utt[got + i] - mean) / 32768.0f;
-      acc += v * v;
-    }
-    float rms = sqrtf((float)(acc / n));
-    if (rms > peak_rms) peak_rms = rms;
-    got += n;
-    int ms = (int)(n / 16);
-    if (rms > 0.025f) {
-      voiced += ms;
-      silence_ms = 0;
-    } else if (voiced > 250) {
-      silence_ms += ms;
-      if (silence_ms > 1100) {
-        why = "silence after speech";
-        break;
-      }
-    }
-    if (got > kRate * 5 && voiced > 300) {
-      why = "5s cap";
-      break;
-    }
-  }
-  audio_mic_stop();
-  HH_LOG("voice", "listen done: %ums audio (%ums pre-roll), %dms voiced, peak_rms=%.4f, end=%s",
-         (unsigned)(got / 16), (unsigned)(s_preroll / 16), voiced, peak_rms, why);
-  s_preroll = 0;
-
-  char text[512];
-  home_state_set_va(VA_THINK);
-  uint32_t t_stt = millis();
-  if (voiced < 150) {
-    HH_LOG("voice", "no speech detected (voiced=%dms) - skipping STT", voiced);
-    home_state_set_va(VA_IDLE);
-    return;
-  }
-  if (!openai_transcribe_pcm16(s_utt, got, kRate, text, sizeof(text))) {
-    HH_LOG("voice", "STT failed after %lums", (unsigned long)(millis() - t_stt));
-    speak_text(s, "Sorry, I didn't catch that. Could you say it again?");
-    home_state_set_va(VA_IDLE);
-    return;
-  }
-  HH_LOG("voice", "STT (%lums): \"%s\"", (unsigned long)(millis() - t_stt), text);
-  if (transcript_unintelligible(text)) {
-    speak_text(s, kSorry);
-    home_state_set_va(VA_IDLE);
-    return;
-  }
-  uint32_t t_h = millis();
-  handle_utterance(s, text);
-  HH_LOG("voice", "handled in %lums (heap=%u)", (unsigned long)(millis() - t_h),
-         (unsigned)ESP.getFreeHeap());
-}
-
 static volatile bool s_rt_abort = false;
 
-#ifdef HEY_HOME_REALTIME
 // ---- Realtime session ------------------------------------------------------
 // One WebSocket per wake: mic streams up, server VAD ends the turn, reply audio
 // streams back into s_tts (linear, reset per turn) and is paced into the amp.
@@ -356,10 +179,13 @@ static void mic_discard_ms(uint32_t ms) {
   while (millis() - t0 < ms) audio_mic_read(junk, 512);
 }
 
-// false = could not connect; s_utt/s_preroll then hold the buffered mic audio.
-static bool run_realtime_session(home_state_t *s) {
+static void run_realtime_session(home_state_t *s) {
   if (!s_rt) s_rt = (RtScratch *)ps_malloc(sizeof(RtScratch));
-  if (!s_rt) return false;
+  if (!s_rt) {
+    HH_LOG("rt", "scratch alloc failed");
+    s_preroll = 0;
+    return;
+  }
   char *sys_prompt = s_rt->sys_prompt;
   rt_event_t &ev = s_rt->ev, &pending_done = s_rt->pending_done;
   s_rt_abort = false;
@@ -371,8 +197,12 @@ static bool run_realtime_session(home_state_t *s) {
   uint32_t t_wake = millis();
   TaskHandle_t capture;
   if (xTaskCreatePinnedToCore(rt_capture_task, "rt_mic", 4096, xTaskGetCurrentTaskHandle(),
-                              2, &capture, 0) != pdPASS)
-    return false;
+                              2, &capture, 0) != pdPASS) {
+    HH_LOG("rt", "mic capture task failed");
+    audio_mic_stop();
+    s_preroll = 0;
+    return;
+  }
   NetLock lock("realtime");
   bool opened = rt_open(sys_prompt);
   xTaskNotifyGive(capture);
@@ -380,7 +210,9 @@ static bool run_realtime_session(home_state_t *s) {
   size_t got = s_preroll;
   if (!opened) {
     HH_LOG("rt", "connect failed after %lums", (unsigned long)(millis() - t_wake));
-    return false;
+    audio_mic_stop();
+    s_preroll = 0;
+    return;
   }
   HH_LOG("rt", "ready %lums after wake, %ums of mic buffered (heap=%u maxblk=%u)",
          (unsigned long)(millis() - t_wake), (unsigned)(got / 16), (unsigned)ESP.getFreeHeap(),
@@ -683,9 +515,7 @@ static bool run_realtime_session(home_state_t *s) {
   audio_mic_stop();
   rt_close();
   HH_LOG("rt", "session end: %s after %lums", why, (unsigned long)(millis() - t_session));
-  return true;
 }
-#endif
 
 static void voice_task(void *) {
   for (;;) {
@@ -693,16 +523,9 @@ static void voice_task(void *) {
     if (xQueueReceive(s_wake_q, &msg, portMAX_DELAY) != pdTRUE) continue;
     home_state_t *s = home_state_get();
     uint32_t t0 = millis();
-    // Always recover UI/amp state after a session — network/TTS failure must not
+    // Always recover UI/amp state after a session — network failure must not
     // leave SPEAK/THINK stuck or force a reboot. (C++ exceptions are off here.)
-#ifdef HEY_HOME_REALTIME
-    if (!run_realtime_session(s)) {
-      HH_LOG("voice", "realtime unavailable - legacy STT/chat/TTS");
-      run_listen_session(s, false);
-    }
-#else
-    run_listen_session(s, true);
-#endif
+    run_realtime_session(s);
     openai_cancel();
     audio_play_stop();
     wake_word_reset();
@@ -757,13 +580,10 @@ void voice_pipeline_on_wake(home_state_t *s) {
   }
   s_busy = true;  // claim before queueing so poll() can't re-trigger in the gap
   // Copy the last ~1.5 s of ring audio (oldest first) into the utterance buffer.
-#if defined(HEY_HOME_MWW) && defined(HEY_HOME_REALTIME)
+#if defined(HEY_HOME_MWW)
   // The detector fires as the phrase ends. Any of it sent to server VAD reads
   // as a complete turn ("Hey Jarvis" -> greeting), so the question starts here.
   size_t want = HEY_HOME_WAKE_PREROLL_MS * (kRate / 1000);
-#elif defined(HEY_HOME_MWW)
-  // The detector fires as the phrase ends: keep just its tail + whatever follows.
-  size_t want = kRate * 4 / 10;
 #else
   size_t want = kRate * 3 / 2;
 #endif

@@ -171,7 +171,7 @@ def session_update(model: str) -> dict:
             "input": {
                 "format": {"type": "audio/pcm", "rate": RATE},
                 "noise_reduction": {"type": "far_field"},
-                "transcription": {"model": "gpt-4o-mini-transcribe", "language": "en"},
+                "transcription": {"model": os.environ.get("OPENAI_REALTIME_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe"), "language": "en"},
                 "turn_detection": {"type": "server_vad", "silence_duration_ms": 500,
                                    "create_response": False, "interrupt_response": False},
             },
